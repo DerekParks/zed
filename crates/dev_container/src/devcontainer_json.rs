@@ -335,9 +335,11 @@ impl LifecycleScript {
         }
     }
     fn from_str(args: &str) -> Self {
-        let script: Vec<String> = args.split(" ").map(|a| a.to_string()).collect();
-
-        Self::from_args(script)
+        Self::from_args(Self::shell_command(args))
+    }
+    /// String-form lifecycle commands run in `/bin/sh` per the dev container spec.
+    fn shell_command(script: &str) -> Vec<String> {
+        vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()]
     }
     fn from_args(args: Vec<String>) -> Self {
         Self::from_map(HashMap::from([("default".to_string(), args)]))
@@ -434,9 +436,7 @@ impl<'de> Deserialize<'de> for LifecycleScript {
                 while let Some(key) = map.next_key::<String>()? {
                     let value: Value = map.next_value()?;
                     let script_args = match value {
-                        Value::String(s) => {
-                            s.split(" ").map(|s| s.to_string()).collect::<Vec<String>>()
-                        }
+                        Value::String(s) => LifecycleScript::shell_command(&s),
                         Value::Array(arr) => {
                             let strings: Vec<String> = arr
                                 .into_iter()
@@ -633,6 +633,39 @@ mod test {
             ZedCustomizationsWrapper, deserialize_devcontainer_json,
         },
     };
+
+    // Program + args of the single command parsed from an `initializeCommand`.
+    fn init_cmd(json: &str) -> (String, Vec<String>) {
+        let command = deserialize_devcontainer_json(json)
+            .unwrap()
+            .initialize_command
+            .unwrap()
+            .script_commands()
+            .into_values()
+            .next()
+            .unwrap();
+        let args = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        (command.get_program().display().to_string(), args)
+    }
+
+    #[test]
+    fn string_lifecycle_command_runs_in_a_shell() {
+        // String form → `/bin/sh -c`, whole script kept as one arg.
+        let (program, args) = init_cmd(r#"{"initializeCommand": "a && b > c"}"#);
+        assert_eq!(program, "/bin/sh");
+        assert_eq!(args, ["-c", "a && b > c"]);
+    }
+
+    #[test]
+    fn array_lifecycle_command_runs_directly() {
+        // Array form → exec directly, no shell, args unsplit.
+        let (program, args) = init_cmd(r#"{"initializeCommand": ["echo", "hello world"]}"#);
+        assert_eq!(program, "echo");
+        assert_eq!(args, ["hello world"]);
+    }
 
     #[test]
     fn should_deserialize_customizations_with_unknown_keys() {
@@ -877,32 +910,43 @@ mod test {
                     "initialize_command".to_string()
                 ])),
                 on_create_command: Some(LifecycleScript::from_str("echo on_create_command")),
+                // Object form: string values run in a shell, array values run directly.
                 update_content_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "first".to_string(),
-                        vec!["echo".to_string(), "update_content_command".to_string()]
+                        vec![
+                            "/bin/sh".to_string(),
+                            "-c".to_string(),
+                            "echo update_content_command".to_string()
+                        ]
                     ),
                     (
                         "second".to_string(),
                         vec!["echo".to_string(), "update_content_command".to_string()]
                     )
                 ]))),
-                post_create_command: Some(LifecycleScript::from_str("echo post_create_command")),
-                post_start_command: Some(LifecycleScript::from_args(vec![
+                // Array form: executed directly, not through a shell.
+                post_create_command: Some(LifecycleScript::from_args(vec![
                     "echo".to_string(),
-                    "post_start_command".to_string()
+                    "post_create_command".to_string()
                 ])),
+                // String form: run in a shell.
+                post_start_command: Some(LifecycleScript::from_str("echo post_start_command")),
                 post_attach_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "something".to_string(),
-                        vec!["echo".to_string(), "post_attach_command".to_string()]
+                        vec![
+                            "/bin/sh".to_string(),
+                            "-c".to_string(),
+                            "echo post_attach_command".to_string()
+                        ]
                     ),
                     (
                         "something1".to_string(),
                         vec![
-                            "echo".to_string(),
-                            "something".to_string(),
-                            "else".to_string()
+                            "/bin/sh".to_string(),
+                            "-c".to_string(),
+                            "echo something else".to_string()
                         ]
                     )
                 ]))),
@@ -1096,32 +1140,43 @@ mod test {
                     "initialize_command".to_string()
                 ])),
                 on_create_command: Some(LifecycleScript::from_str("echo on_create_command")),
+                // Object form: string values run in a shell, array values run directly.
                 update_content_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "first".to_string(),
-                        vec!["echo".to_string(), "update_content_command".to_string()]
+                        vec![
+                            "/bin/sh".to_string(),
+                            "-c".to_string(),
+                            "echo update_content_command".to_string()
+                        ]
                     ),
                     (
                         "second".to_string(),
                         vec!["echo".to_string(), "update_content_command".to_string()]
                     )
                 ]))),
-                post_create_command: Some(LifecycleScript::from_str("echo post_create_command")),
-                post_start_command: Some(LifecycleScript::from_args(vec![
+                // Array form: executed directly, not through a shell.
+                post_create_command: Some(LifecycleScript::from_args(vec![
                     "echo".to_string(),
-                    "post_start_command".to_string()
+                    "post_create_command".to_string()
                 ])),
+                // String form: run in a shell.
+                post_start_command: Some(LifecycleScript::from_str("echo post_start_command")),
                 post_attach_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "something".to_string(),
-                        vec!["echo".to_string(), "post_attach_command".to_string()]
+                        vec![
+                            "/bin/sh".to_string(),
+                            "-c".to_string(),
+                            "echo post_attach_command".to_string()
+                        ]
                     ),
                     (
                         "something1".to_string(),
                         vec![
-                            "echo".to_string(),
-                            "something".to_string(),
-                            "else".to_string()
+                            "/bin/sh".to_string(),
+                            "-c".to_string(),
+                            "echo something else".to_string()
                         ]
                     )
                 ]))),
@@ -1324,32 +1379,43 @@ mod test {
                     "initialize_command".to_string()
                 ])),
                 on_create_command: Some(LifecycleScript::from_str("echo on_create_command")),
+                // Object form: string values run in a shell, array values run directly.
                 update_content_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "first".to_string(),
-                        vec!["echo".to_string(), "update_content_command".to_string()]
+                        vec![
+                            "/bin/sh".to_string(),
+                            "-c".to_string(),
+                            "echo update_content_command".to_string()
+                        ]
                     ),
                     (
                         "second".to_string(),
                         vec!["echo".to_string(), "update_content_command".to_string()]
                     )
                 ]))),
-                post_create_command: Some(LifecycleScript::from_str("echo post_create_command")),
-                post_start_command: Some(LifecycleScript::from_args(vec![
+                // Array form: executed directly, not through a shell.
+                post_create_command: Some(LifecycleScript::from_args(vec![
                     "echo".to_string(),
-                    "post_start_command".to_string()
+                    "post_create_command".to_string()
                 ])),
+                // String form: run in a shell.
+                post_start_command: Some(LifecycleScript::from_str("echo post_start_command")),
                 post_attach_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "something".to_string(),
-                        vec!["echo".to_string(), "post_attach_command".to_string()]
+                        vec![
+                            "/bin/sh".to_string(),
+                            "-c".to_string(),
+                            "echo post_attach_command".to_string()
+                        ]
                     ),
                     (
                         "something1".to_string(),
                         vec![
-                            "echo".to_string(),
-                            "something".to_string(),
-                            "else".to_string()
+                            "/bin/sh".to_string(),
+                            "-c".to_string(),
+                            "echo something else".to_string()
                         ]
                     )
                 ]))),
